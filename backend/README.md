@@ -58,8 +58,10 @@ The model never writes kubectl commands itself. It picks from four tools
 
 The commands the agent ran are returned as `commands_run` and shown in the UI.
 
-Pod logs and event messages are scrubbed of likely secrets (URL credentials,
-tokens, `*_PASSWORD=` style values, private keys) before they are sent to the LLM.
+Pod logs, event messages and agent tool output are scrubbed of likely secrets (URL
+credentials, tokens, values of password-like keys in env, YAML and JSON, private keys)
+before they are sent to the LLM. This is pattern matching: a secret under an
+innocent-looking name, or in plain prose, can still get through.
 
 ## Tests
 
