@@ -146,7 +146,7 @@ Each row is backed by an eval scenario in [`k8s-test-scenarios/`](k8s-test-scena
 ## Tech Stack
 
 - **Backend:** FastAPI, Python 3.12, Uvicorn, Pydantic, Loguru, HTTPX
-- **Frontend:** Next.js 15, TypeScript, Tailwind CSS, Axios, React Query
+- **Frontend:** Next.js 16, TypeScript, Tailwind CSS, Axios, React Query
 - **AI:** Claude via the Anthropic Python SDK (default: Claude Haiku 5.5), or any model through OpenRouter
 - **Storage:** SQLite
 - **Quality:** pytest, recorded-fixture evals, GitHub Actions CI
