@@ -1,7 +1,7 @@
 # AI Kubernetes Agent — Frontend
 
 Next.js frontend for the AI Kubernetes Troubleshooting Agent. Built with
-Next.js 15 (App Router), TypeScript, Tailwind CSS v4, Axios, and React Query.
+Next.js 16 (App Router), TypeScript, Tailwind CSS v4, Axios, and React Query.
 
 Features: one-click cluster investigation with live progress steps, an AI
 diagnosis card (root cause, fix, kubectl commands, confidence), and
