@@ -60,8 +60,13 @@ The commands the agent ran are returned as `commands_run` and shown in the UI.
 
 Pod logs, event messages and agent tool output are scrubbed of likely secrets (URL
 credentials, tokens, values of password-like keys in env, YAML and JSON, private keys)
-before they are sent to the LLM. This is pattern matching: a secret under an
-innocent-looking name, or in plain prose, can still get through.
+before they are sent to the LLM. This is pattern matching, so it has limits both ways:
+
+- A secret can still get through under an innocent-looking name, in plain prose, as a
+  separate argument (`--password x`), or where it looks like an image tag or an error
+  (`user/token:x`, `InvalidToken: x`).
+- Some harmless text is hidden when its name sounds secret, such as part of the event
+  message for a volume called `token-vol`.
 
 ## Tests
 

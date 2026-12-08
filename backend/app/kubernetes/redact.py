@@ -9,10 +9,10 @@ never needs the secret value itself, only that it is present or wrong.
 Pass whole texts, not single lines: private keys and YAML values span
 several lines. `redact` runs these steps in order:
 
-1. Private keys, also ones cut off at either end.
+1. Private keys, also ones cut off at either end, and Authorization headers.
 2. YAML and `kubectl describe` entries ("key: value" alone on a line), where
    the value is the rest of the line plus its continuation lines.
-3. Passwords in URLs and Authorization headers.
+3. Passwords in URLs.
 4. "key=value", "key: value" and JSON fields anywhere in a line.
 5. Tokens recognisable without a key name (JWTs, AWS keys...).
 
@@ -118,6 +118,15 @@ def _redact_private_keys(text: str) -> str:
     return "\n".join(out)
 
 
+# Authorization headers / bearer tokens.
+_BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
+# The same, but only a whole word on the same line. This runs before the steps
+# that look for names, so it must not eat the name in `basic DB_PASSWORD="..."`.
+_BEARER_WORD = re.compile(
+    r"(?i)\b(bearer|basic)[ \t]+[A-Za-z0-9._~+/=-]{8,}(?=[\s)}\]]|[,;](?:\s|$)|\\{0,8}[\"'](?:[\s,;)}\]]|$)|$)"
+)
+
+
 # --- 2. YAML and `kubectl describe` entries ---
 
 _ENTRY = re.compile(
@@ -128,8 +137,8 @@ _BLOCK_HEADER = re.compile(r"[|>][0-9+-]*$")
 # "Container ID:  ..." or "image: ...": a line that starts a field of its own.
 _LABEL = re.compile(r"[^:\n]+:(?:[ \t]|$)")
 _CONFIGMAP_KEY = re.compile(r"[A-Za-z0-9_.-]+:$")
-# The next field on a log line.
-_NEXT_FIELD = re.compile(r"(?<![ \t])[ \t]+[A-Za-z0-9_.-]+=")
+# The next field on a log line, not a word with base64 padding.
+_NEXT_FIELD = re.compile(r"(?<![ \t])[ \t]+[A-Za-z0-9_.-]+=(?=[^=\s])")
 # kubectl wraps strings longer than about 80 columns.
 _WRAP_WIDTH = 75
 
@@ -166,7 +175,7 @@ def _redact_entries(text: str) -> str:
                 i = _configmap_value_end(lines, i + 1)
             elif _starts_scalar(lines, i, column):
                 out.append(head + REDACTED)
-                i = _continuation_end(lines, i, column)[0]
+                i = _continuation_end(lines, i, column)
             else:
                 out.append(line)  # a nested object, or nothing
             continue
@@ -181,11 +190,10 @@ def _redact_entries(text: str) -> str:
         multiline = value[0] in "\"'" or bool(_BLOCK_HEADER.match(value))
         next_field = None if multiline or _is_config(entry) else _NEXT_FIELD.search(value)
         out.append(head + REDACTED + (value[next_field.start() :] if next_field else ""))
-        end, is_trace = _continuation_end(lines, i, column)
         # Plain text also continues when indented or wrapped, but a log line
         # may be followed by a stack trace.
-        if multiline or (not is_trace and (column > 0 or len(line) > _WRAP_WIDTH)):
-            i = end
+        if multiline or (not _is_trace(lines, i) and (column > 0 or len(line) > _WRAP_WIDTH)):
+            i = _continuation_end(lines, i, column)
     return "\n".join(out)
 
 
@@ -214,27 +222,49 @@ def _is_structure(line: str) -> bool:
     return line.rstrip(",") in ("{", "[", "}", "]") or bool(_LABEL.match(line) or _JSON_INSIDE.match(line))
 
 
+def _is_trace(lines: "list[str]", i: int) -> bool:
+    return i < len(lines) and lines[i].lstrip().startswith(("at ", 'File "'))
+
+
+def _belongs_to(line: str, column: int) -> bool:
+    """True when a line that is not blank continues the entry at `column`."""
+    indent = _indent(line)
+    return indent > column or (indent == column and line.lstrip().startswith("- ") and not _is_structure(line))
+
+
 def _starts_scalar(lines: "list[str]", i: int, column: int) -> bool:
-    """True when the value of an entry is plain text on the following line, or a list of plain texts."""
-    end, is_trace = _continuation_end(lines, i, column)
-    block = [line.strip() for line in lines[i:end]]
-    if not block or is_trace or _is_structure(block[0]):
+    """True when the value of an entry is plain text on the following line, or a list of plain texts.
+
+    Stops at the first line that rules it out: the lines of a nested object
+    are looked at again for each entry inside it.
+    """
+    if i == len(lines) or not lines[i].strip() or not _belongs_to(lines[i], column) or _is_trace(lines, i):
         return False
-    return len(block) == 1 or all(line.startswith("- ") and not _is_structure(line) for line in block)
+    if _is_structure(lines[i]):
+        return False
+    is_list = lines[i].strip().startswith("- ")
+    after_blank = False
+    for j in range(i + 1, len(lines)):
+        line = lines[j]
+        if not line.strip():
+            after_blank = True
+        elif not _belongs_to(line, column):
+            return True
+        elif after_blank or not is_list or not line.strip().startswith("- ") or _is_structure(line):
+            return False
+    return True
 
 
-def _continuation_end(lines: "list[str]", i: int, column: int) -> "tuple[int, bool]":
-    """Index after the lines that belong to the entry at `column`, and whether they are a stack trace."""
-    start = end = i
+def _continuation_end(lines: "list[str]", i: int, column: int) -> int:
+    """Index after the lines that belong to the entry at `column`."""
+    end = i
     while i < len(lines):
-        line = lines[i]
-        if line.strip():
-            is_item = _indent(line) == column and line.lstrip().startswith("- ") and not _is_structure(line)
-            if _indent(line) <= column and not is_item:
+        if lines[i].strip():
+            if not _belongs_to(lines[i], column):
                 break
             end = i + 1
         i += 1
-    return end, end > start and lines[start].lstrip().startswith(("at ", 'File "'))
+    return end
 
 
 def _configmap_value_end(lines: "list[str]", i: int) -> int:
@@ -251,11 +281,9 @@ def _configmap_value_end(lines: "list[str]", i: int) -> int:
     return i
 
 
-# --- 3. Passwords in URLs and Authorization headers ---
+# --- 3. Passwords in URLs ---
 
 _URL = re.compile(r"://\S+")
-# Authorization headers / bearer tokens.
-_BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
 _PORT = re.compile(r"\d{1,5}(?:/|\\{0,8}[\"'](?:[\s,;}\])]|$)|$)")
 _IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{8}")
 
@@ -300,6 +328,9 @@ _JSON_INSIDE = re.compile(rf"\{{\s*(?:{_QUOTE}[A-Za-z0-9_./-]+{_QUOTE}\s*:|$)|\[
 # A secret-looking word inside a longer name: token-service, password-reset.
 _WORKLOAD_NAME = re.compile(r"(?:password|secret|token)s?-(?!(?:id|value|hash|data|key)\b)[a-z][a-z0-9-]*$")
 _IMAGE_TAG = re.compile(r":[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(?=[\s\"'\\,;)\]}:]|@sha256:|$)")
+_SERVICE_HOST = re.compile(r"(?:password|secret|token)s?-(?!(?:id|value|hash|data|key)\b)[a-z][a-z0-9-]*(?:\.[a-z0-9-]+)*$")
+# With an "@" later on, the digits may be the start of a URL password.
+_HOST_PORT = re.compile(r":\d{1,5}(?=[\s\"'\\,;)\]}:/?#]|$)(?!\S{0,200}@)")
 _JSON_LIST = re.compile(rf"\[\s*{_QUOTE}[^\]\n]*\]?")
 _JSON_BARE = re.compile(r"[^\s,}\]]+")
 # An unquoted value. A separator ends it only when another field or a space
@@ -330,7 +361,7 @@ def _redact_fields(text: str) -> str:
         elif not (_is_secret(name) or (name.lower() == "pass" and separator == "=")):
             continue
 
-        if separator == ":" and _is_image(text, field):
+        if separator == ":" and (_is_image(text, field) or _is_host(text, field)):
             continue
         next_line = _NEXT_LINE.match(text, start)
         if next_line:
@@ -351,6 +382,13 @@ def _is_image(text: str, field: "re.Match[str]") -> bool:
     # No Kubernetes name is longer than 253 characters.
     is_workload = len(field["name"]) <= 253 and bool(_WORKLOAD_NAME.search(field["name"]))
     return (in_path or is_workload) and bool(_IMAGE_TAG.match(text, field.end("name")))
+
+
+def _is_host(text: str, field: "re.Match[str]") -> bool:
+    """True for a host and port such as http://token:8080/health or token-service.prod:8080."""
+    in_url = text.endswith("://", 0, field.start())
+    is_service = len(field["name"]) <= 253 and bool(_SERVICE_HOST.search(field["name"]))
+    return (in_url or is_service) and bool(_HOST_PORT.match(text, field.end("name")))
 
 
 def _redact_value(text: str, start: int, in_json: bool, may_be_prose: bool) -> "Optional[tuple[str, int]]":
@@ -414,10 +452,11 @@ def redact(text: str) -> str:
         return text
     text = re.sub(r"(?<!\r)\r+\n", "\n", text)
     text = _redact_private_keys(text)
+    text = _BEARER_WORD.sub(r"\1 " + REDACTED, text)
     text = _redact_entries(text)
     text = _URL.sub(_redact_url, text)
-    text = _BEARER.sub(r"\1 " + REDACTED, text)
     text = _redact_fields(text)
+    text = _BEARER.sub(r"\1 " + REDACTED, text)
     text = _DOTTED.sub(_redact_jwt, text)
     for pattern, replacement in _TOKEN_PATTERNS:
         text = pattern.sub(replacement, text)
