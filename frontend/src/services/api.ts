@@ -66,8 +66,8 @@ export async function getHistoryEntry(id: string): Promise<HistoryEntry> {
   return response.data;
 }
 
-// Rates a saved diagnosis, replacing any earlier rating and note.
-export async function saveFeedback(id: string, rating: Rating, note: string | null): Promise<void> {
+// Rates a saved diagnosis. Leave `note` undefined to keep the saved note.
+export async function saveFeedback(id: string, rating: Rating, note?: string | null): Promise<void> {
   await api.put(`/history/${id}/feedback`, { rating, note });
 }
 

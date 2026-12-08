@@ -142,19 +142,21 @@ def test_failed_analysis_is_saved_as_failed(client, monkeypatch):
     assert client.get("/history").json()[0]["status"] == "failed"
 
 
-def test_feedback_is_saved_and_replaced(client, history_file):
+def test_rating_again_keeps_the_note(client):
     investigation_id, _ = run_to_completion(client)
     url = f"/history/{investigation_id}"
 
-    assert client.put(f"{url}/feedback", json={"rating": "not_helpful", "note": "wrong 'pod'"}).status_code == 204
-    assert client.get(url).json()["feedback"] == "not_helpful"
-    with sqlite3.connect(history_file) as db:
-        assert db.execute("SELECT feedback_note FROM investigations").fetchone() == ("wrong 'pod'",)
+    def send(**body):
+        assert client.put(f"{url}/feedback", json=body).status_code == 204
+        entry = client.get(url).json()
+        return entry["feedback"], entry["feedback_note"]
 
-    assert client.put(f"{url}/feedback", json={"rating": "helpful"}).status_code == 204
-    assert client.get(url).json()["feedback"] == "helpful"
-    with sqlite3.connect(history_file) as db:
-        assert db.execute("SELECT feedback_note FROM investigations").fetchone() == (None,)
+    assert send(rating="not_helpful") == ("not_helpful", None)
+    assert send(rating="not_helpful", note="wrong 'pod'") == ("not_helpful", "wrong 'pod'")
+    assert send(rating="not_helpful") == ("not_helpful", "wrong 'pod'")
+    assert send(rating="helpful") == ("helpful", "wrong 'pod'")
+    assert send(rating="not_helpful", note="wrong cause") == ("not_helpful", "wrong cause")
+    assert send(rating="not_helpful", note=None) == ("not_helpful", None)
 
 
 @pytest.mark.parametrize("body", [{}, {"rating": "great"}, {"rating": "helpful", "note": "x" * 2001}])

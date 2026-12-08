@@ -13,7 +13,7 @@ function SavedDiagnosis({ id }: { id: string }) {
     return (
       <div className="space-y-4">
         <DiagnosisCard diagnosis={entry.diagnosis} />
-        {!entry.diagnosis.error && <FeedbackPrompt investigationId={id} initial={entry.feedback} />}
+        {!entry.diagnosis.error && <FeedbackPrompt investigationId={id} />}
       </div>
     );
   }

@@ -22,6 +22,8 @@ export default function ClusterSelector({
     queryKey: ["clusters"],
     queryFn: getClusters,
     retry: false,
+    // Recover by itself when the backend comes back.
+    refetchInterval: (query) => (query.state.status === "error" ? 5_000 : false),
   });
 
   const clusters = data?.clusters ?? [];

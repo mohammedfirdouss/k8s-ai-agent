@@ -103,4 +103,5 @@ export type Rating = "helpful" | "not_helpful";
 export interface HistoryEntry extends InvestigationRow {
   diagnosis: Diagnosis;
   feedback: Rating | null;
+  feedback_note: string | null;
 }

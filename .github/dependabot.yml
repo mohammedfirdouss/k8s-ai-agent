@@ -1,6 +1,6 @@
 # Security updates open as soon as a fix exists. These are the routine ones:
 # one grouped pull request a week per ecosystem, for releases at least a week
-# old; major versions come separately.
+# old. Major versions of npm and pip packages come separately.
 version: 2
 updates:
   - package-ecosystem: npm
@@ -29,3 +29,6 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]

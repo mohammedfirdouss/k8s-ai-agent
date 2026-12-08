@@ -27,16 +27,26 @@ export function useRefreshHistory() {
 
 // One saved investigation with its full diagnosis.
 export function useHistoryEntry(id: string) {
-  return useQuery({ queryKey: entryKey(id), queryFn: () => getHistoryEntry(id) });
+  return useQuery({
+    queryKey: entryKey(id),
+    queryFn: () => getHistoryEntry(id),
+    refetchInterval: (query) => (query.state.status === "error" ? 5_000 : false),
+  });
 }
 
 export function useSaveFeedback(id: string) {
   const client = useQueryClient();
   return useCallback(
-    async (rating: Rating, note: string | null) => {
+    // Leave `note` undefined to keep the saved note.
+    async (rating: Rating, note?: string | null) => {
       await saveFeedback(id, rating, note);
-      // So the rating is still shown when the row is closed and opened again.
-      client.setQueryData<HistoryEntry>(entryKey(id), (entry) => entry && { ...entry, feedback: rating });
+      // Show it everywhere this investigation is open. A fetch that started
+      // before the save would bring the old feedback back.
+      await client.cancelQueries({ queryKey: entryKey(id) });
+      client.setQueryData<HistoryEntry>(
+        entryKey(id),
+        (entry) => entry && { ...entry, feedback: rating, feedback_note: note === undefined ? entry.feedback_note : note },
+      );
     },
     [client, id],
   );
