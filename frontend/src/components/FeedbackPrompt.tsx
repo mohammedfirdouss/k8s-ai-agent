@@ -1,9 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { insforge } from "@/services/insforge";
-
-type Rating = "helpful" | "not_helpful";
+import { useSaveFeedback } from "@/hooks/useHistory";
+import type { Rating } from "@/types";
 
 type FeedbackPromptProps = {
   investigationId: string;
@@ -11,24 +10,18 @@ type FeedbackPromptProps = {
   initial?: Rating | null;
 };
 
-// "Was this diagnosis helpful?" — saved on the user's own history row. The
-// database lets users update only the feedback columns of their own rows.
+// "Was this diagnosis helpful?" — saved with the investigation in the history.
 export default function FeedbackPrompt({ investigationId, initial = null }: FeedbackPromptProps) {
+  const saveFeedback = useSaveFeedback(investigationId);
   const [rating, setRating] = useState<Rating | null>(initial);
   const [note, setNote] = useState("");
   const [noteSaved, setNoteSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function save(next: Rating, feedbackNote: string | null) {
-    if (!insforge) return false;
-    const { data, error: saveError } = await insforge.database
-      .from("investigations")
-      .update({ feedback: next, feedback_note: feedbackNote, feedback_at: new Date().toISOString() })
-      .eq("id", investigationId)
-      .select("id");
-    // Row-level security turns an update of someone else's (or a missing) row
-    // into "0 rows updated", not an error, so check a row actually changed.
-    if (saveError || !data?.length) {
+    try {
+      await saveFeedback(next, feedbackNote);
+    } catch {
       setError("Could not save your feedback.");
       return false;
     }

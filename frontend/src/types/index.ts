@@ -48,7 +48,7 @@ export interface LLMUsage {
 export interface InvestigateResponse {
   investigation_id: string;
   status: string;
-  // True when the backend saved this investigation to the user's history.
+  // True when the backend saved this investigation to the history.
   saved: boolean;
   diagnosis: Diagnosis;
   // Set when the selected cluster was unreachable. Contains a
@@ -87,7 +87,7 @@ export interface InvestigationStatus {
   elapsed_seconds?: number | null;
 }
 
-// Row shape of the InsForge `investigations` table (columns the UI reads).
+// One row of GET /history.
 export interface InvestigationRow {
   id: string;
   created_at: string;
@@ -97,8 +97,10 @@ export interface InvestigationRow {
   status: string | null;
 }
 
-// The signed-in InsForge user.
-export interface SignedInUser {
-  id: string;
-  email: string;
+export type Rating = "helpful" | "not_helpful";
+
+// GET /history/{id}: a saved investigation with its diagnosis.
+export interface HistoryEntry extends InvestigationRow {
+  diagnosis: Diagnosis;
+  feedback: Rating | null;
 }

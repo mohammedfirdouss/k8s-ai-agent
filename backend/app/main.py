@@ -2,20 +2,23 @@
 
 Creates and configures the FastAPI application:
 - CORS (origins come from settings, default http://localhost:3000)
+- Allowed hosts (from settings, default this machine only: there is no login)
 - Logging via loguru
 - API routes
 """
 
+import sqlite3
 import sys
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import JSONResponse
 from loguru import logger
 
 from app.api.routes import router as api_router
-from app.core.auth import auth_enabled
 from app.core.config import settings
-from app.services.history import history_enabled
+from app.services.history import database_path
 
 
 def configure_logging() -> None:
@@ -26,6 +29,12 @@ def configure_logging() -> None:
         level="INFO",
         format="{time:YYYY-MM-DD HH:mm:ss} | {level: <8} | {name}:{function} - {message}",
     )
+
+
+def history_unavailable(_request: Request, exc: Exception) -> JSONResponse:
+    """The history file can't be read or written (disk full, bad path...)."""
+    logger.error("History database error: {}", exc)
+    return JSONResponse(status_code=503, content={"detail": "Investigation history is unavailable."})
 
 
 def create_app() -> FastAPI:
@@ -46,18 +55,18 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    # Added last, so it runs first.
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts_list, www_redirect=False)
+
+    app.add_exception_handler(sqlite3.Error, history_unavailable)
     app.include_router(api_router)
 
     logger.info("Application configured. Allowed CORS origins: {}", settings.cors_origins_list)
-    if auth_enabled():
-        logger.info("Authentication enabled: requests require an InsForge user token")
-        if not history_enabled():
-            logger.warning("INSFORGE_API_KEY is not set — investigation history will not be saved")
-    else:
-        logger.warning(
-            "INSFORGE_URL is not set — running in local single-user mode with NO authentication. "
-            "Do not expose this backend to a network."
-        )
+    logger.info("Investigation history: {}", database_path())
+    logger.warning(
+        "There is no login: anyone who can reach this backend can use it. Answering only requests to {}.",
+        settings.allowed_hosts_list,
+    )
     return app
 
 

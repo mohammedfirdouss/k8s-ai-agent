@@ -17,29 +17,50 @@ uvicorn app.main:app --reload --port 8000
 
 Then check: http://localhost:8000/health
 
-## Authentication
+## Access
 
-- **`INSFORGE_URL` set:** every endpoint except `/health` requires
-  `Authorization: Bearer <InsForge user access token>`. Tokens are checked
-  against InsForge and cached for 60s.
-- **`INSFORGE_URL` empty:** local single-user mode with **no authentication**.
-  Only use this on your own machine — never expose it to a network.
+There is **no login**: anyone who can reach the backend can read what its
+kubeconfig can read. So it should only be reachable from your own machine:
 
-Set `INSFORGE_API_KEY` (the project's admin key, server-side only) to save each
-investigation to the caller's history. The browser never writes history rows.
+- Uvicorn listens on `127.0.0.1` by default, and Docker Compose publishes the
+  port there. Don't start it with `--host 0.0.0.0` outside a container.
+- Requests must be addressed to a name in `ALLOWED_HOSTS` (default
+  `localhost,127.0.0.1`). This stops websites you visit from reaching the
+  backend through DNS rebinding. It is not a login: a program on another
+  machine can fake the name, so the port must stay private too.
 
 ## API
 
 | Method | Path | Description |
 | --- | --- | --- |
-| GET | `/health` | Liveness check (public) |
+| GET | `/health` | Liveness check |
 | GET | `/clusters` | kubeconfig contexts available to the backend |
 | POST | `/investigations` | Body `{"context": "<optional>"}`. Starts a background investigation and returns `{"investigation_id"}` (202) |
 | GET | `/investigations/{id}` | Live progress, plus `result` (diagnosis + evidence) once `running` is false |
+| GET | `/history` | The 10 most recent investigations, newest first |
+| GET | `/history/{id}` | One saved investigation with its full diagnosis and feedback |
+| PUT | `/history/{id}/feedback` | Body `{"rating": "helpful" or "not_helpful", "note": "<optional>"}`. Replaces earlier feedback |
 
 Investigations run on a small thread pool (4 at once, 2 per user). Finished
 results stay available from `GET /investigations/{id}` for 10 minutes; after
-that they're in the user's InsForge history.
+that, read them from `GET /history/{id}`.
+
+## History
+
+Finished investigations are saved to a SQLite file, `data/history.db` by default
+(set `HISTORY_DB_PATH` to move it). It holds diagnoses, which quote redacted logs
+and events, so treat it as private. If it can't be written, the investigation
+still completes and the response says `"saved": false`.
+
+To back it up, stop the backend and copy the file. With Docker Compose:
+
+```bash
+docker compose stop backend
+docker compose cp backend:/data/history.db history-backup.db
+docker compose start backend
+```
+
+`docker compose down` keeps the history; `docker compose down -v` deletes it.
 
 ## Agent tools
 
@@ -103,17 +124,19 @@ below an 80% pass rate, for CI.
 ```bash
 cd backend
 docker build -t k8s-ai-agent-backend .
-docker run -p 8000:8000 --env-file .env k8s-ai-agent-backend
+docker run -p 127.0.0.1:8000:8000 --env-file .env \
+  -e HISTORY_DB_PATH=/data/history.db -v k8s-ai-agent-history:/data \
+  k8s-ai-agent-backend
 ```
 
 ## Project layout
 
 ```
 app/
-  main.py            # app factory, CORS, logging
+  main.py            # app factory, CORS, allowed hosts, logging
   api/routes.py      # HTTP endpoints
   core/config.py     # settings from env vars / .env
-  core/auth.py       # InsForge token verification
+  core/auth.py       # who is calling (one local user; a login would go here)
   kubernetes/        # kubectl runner, cluster inspectors, secret redaction
   ai/                # prompt building + LLM analysis
   services/          # investigation orchestration, progress, history

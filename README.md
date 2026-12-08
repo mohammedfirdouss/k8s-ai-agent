@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/mohammedfirdouss/k8s-ai-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/mohammedfirdouss/k8s-ai-agent/actions/workflows/ci.yml)
 
-An AI-powered platform that investigates Kubernetes failures, analyzes logs, events, and cluster state, identifies root causes, and suggests fixes with full investigation history and a public web dashboard.
+An AI-powered platform that investigates Kubernetes failures, analyzes logs, events, and cluster state, identifies root causes, and suggests fixes with full investigation history and a web dashboard that runs on your own machine.
 
 ## Demo
 
@@ -20,7 +20,7 @@ https://github.com/user-attachments/assets/28e9d330-4219-420e-bcb6-130cb9be881c
 - **Reports every independent problem** as its own incident, most severe first, with the evidence it rests on
 - **Suggests fixes** as kubectl commands, plus how to prevent the problem from coming back
 - **Scores confidence** from how direct the evidence is, and says so when the cause can't be determined
-- **Keeps a private history** for each user, with 👍/👎 feedback on every diagnosis
+- **Keeps a history** in a local file, with 👍/👎 feedback on every diagnosis
 - **Is measured**: an eval harness scores diagnoses against 11 recorded failure scenarios
 
 ## High-Level Architecture
@@ -32,7 +32,7 @@ flowchart TD
     K8S["Kubernetes Cluster<br/><i>Pods · Deployments · Services · Events · Logs</i>"]
     INV["Investigation Layer<br/><i>Collects troubleshooting evidence</i>"]
     AI["AI Kubernetes Agent<br/><i>Reasons over evidence, finds every incident</i>"]
-    BE["Backend API + InsForge<br/><i>Jobs · Auth · History · Realtime</i>"]
+    BE["Backend API<br/><i>Jobs · Progress · History</i>"]
     FE["Frontend Dashboard<br/><i>Trigger investigations, view results</i>"]
 
     K8S -- "kubectl" --> INV
@@ -77,15 +77,11 @@ flowchart LR
 | Validation | Checks the reply against a schema, and checks that every problem the inspectors flagged is covered; otherwise asks again once |
 | Agent tools *(experimental, off by default)* | Lets the model run read-only kubectl tools (`describe`, `get_yaml`, `list`, `logs`) to dig deeper |
 
-### 3. Backend API and InsForge
+### 3. Backend API
 
-The FastAPI backend runs each investigation as a background job and reports progress step by step. [InsForge](https://insforge.dev) provides:
+The FastAPI backend runs each investigation as a background job and reports progress step by step. It saves every diagnosis, and your feedback on it, to a SQLite file.
 
-| Component | Responsibility |
-| --- | --- |
-| Authentication | Email/password sign-in; the backend verifies the user's token on every request |
-| Investigation History | Each user's past diagnoses and feedback, protected by row-level security (users read only their own rows) |
-| Realtime | A per-user channel that refreshes the history list when a new investigation is saved |
+There is **no login**. The backend can read your cluster, so it is meant to run on your own machine and only answers requests addressed to it.
 
 ### 4. Frontend Dashboard
 
@@ -104,11 +100,10 @@ sequenceDiagram
     participant API as FastAPI Backend
     participant INV as Investigation Layer
     participant AI as AI Agent (LLM)
-    participant IF as InsForge
+    participant DB as History (SQLite)
 
     User->>FE: Click "Investigate Cluster"
-    FE->>API: POST /investigations (user token)
-    API->>IF: Verify token
+    FE->>API: POST /investigations
     API-->>FE: investigation_id (job runs in background)
     API->>INV: Check pods, read logs,<br/>analyze events, inspect<br/>deployments, check networking
     loop every second
@@ -117,7 +112,7 @@ sequenceDiagram
     end
     INV->>AI: Structured, redacted evidence
     AI->>AI: Incidents, fixes,<br/>confidence
-    API->>IF: Save to the user's history
+    API->>DB: Save diagnosis
     FE->>API: GET /investigations/{id}
     API-->>FE: Diagnosis
     FE->>User: Show incidents
@@ -153,7 +148,7 @@ Each row is backed by an eval scenario in [`k8s-test-scenarios/`](k8s-test-scena
 - **Backend:** FastAPI, Python 3.12, Uvicorn, Pydantic, Loguru, HTTPX
 - **Frontend:** Next.js 15, TypeScript, Tailwind CSS, Axios, React Query
 - **AI:** Claude via the Anthropic Python SDK (default: Claude Haiku 5.5), or any model through OpenRouter
-- **Platform:** InsForge (auth, Postgres with row-level security, realtime)
+- **Storage:** SQLite
 - **Quality:** pytest, recorded-fixture evals, GitHub Actions CI
 - **Cluster access:** kubectl / Kubernetes API
 - **Infrastructure:** Docker, Docker Compose
@@ -230,18 +225,8 @@ KUBECONFIG_PATH=                # path to the kubeconfig of the target cluster
 
 For OpenRouter instead, set `LLM_PROVIDER=openrouter`, `OPENROUTER_API_KEY` and `OPENROUTER_MODEL`. The backend `.env` is optional: without an AI key the app still gathers evidence and reports that AI analysis is disabled.
 
-For login and investigation history, create an [InsForge](https://insforge.dev) project, apply the SQL in `migrations/` (`npx -y @insforge/cli db migrations up --all`), and set:
+Investigation history needs no setup. It is stored in `backend/data/history.db`, or in the `history` volume with Docker Compose. See [History](backend/README.md#history) for how to back it up.
 
-```env
-# frontend/.env.local
-NEXT_PUBLIC_INSFORGE_BASE_URL=   # your InsForge backend URL
-NEXT_PUBLIC_INSFORGE_ANON_KEY=   # the project's anon key
-
-# backend/.env
-INSFORGE_URL=                    # same InsForge URL — turns on API authentication
-INSFORGE_API_KEY=                # admin key, server-side only — saves history
-```
-
-With `INSFORGE_URL` set, the backend rejects requests without a valid signed-in user token, and each user only sees their own investigation history. Without these variables the app runs in a local, single-user, no-login mode — don't expose the backend to a network in that mode.
+There is no login, so don't expose the app to a network. Docker Compose publishes both ports on `127.0.0.1` only.
 
 See [backend/README.md](backend/README.md) and [frontend/README.md](frontend/README.md) for service-specific details.

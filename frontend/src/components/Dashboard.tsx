@@ -1,9 +1,8 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import { useInvestigate } from "@/hooks/useInvestigate";
 import { toErrorMessage } from "@/services/api";
-import { insforge, insforgeConfigured } from "@/services/insforge";
 import ClusterSelector from "@/components/ClusterSelector";
 import DiagnosisCard from "@/components/DiagnosisCard";
 import FeedbackPrompt from "@/components/FeedbackPrompt";
@@ -11,17 +10,11 @@ import HistoryList from "@/components/HistoryList";
 import InvestigationTrace from "@/components/ui/InvestigationTrace";
 import StatusBadge from "@/components/StatusBadge";
 import { useHealth } from "@/hooks/useHealth";
-import type { SignedInUser } from "@/types";
+import { useRefreshHistory } from "@/hooks/useHistory";
 
-type DashboardProps = {
-  user: SignedInUser | null;
-  onSignedOut: () => void;
-};
-
-export default function Dashboard({ user, onSignedOut }: DashboardProps) {
-  const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
+export default function Dashboard() {
   const [selectedCluster, setSelectedCluster] = useState<string | null>(null);
-  const refreshHistory = useCallback(() => setHistoryRefreshKey((k) => k + 1), []);
+  const refreshHistory = useRefreshHistory();
   const { start, running, steps, elapsedSeconds, result, error } = useInvestigate({
     onComplete: refreshHistory,
   });
@@ -30,15 +23,6 @@ export default function Dashboard({ user, onSignedOut }: DashboardProps) {
   const backendDown = health.isError;
   const clusterError = result?.cluster_error ?? null;
   const diagnosis = clusterError ? undefined : result?.diagnosis;
-
-  async function handleSignOut() {
-    try {
-      await insforge?.auth.signOut();
-    } catch {
-      // Ignore sign-out errors; clear local state regardless.
-    }
-    onSignedOut();
-  }
 
   return (
     <main className="min-h-screen bg-page">
@@ -53,18 +37,6 @@ export default function Dashboard({ user, onSignedOut }: DashboardProps) {
               label={health.isSuccess ? "Backend online" : backendDown ? "Backend offline" : "Checking backend"}
             />
           </div>
-          {insforgeConfigured && (
-            <div className="flex items-center gap-3">
-              {user && <span className="text-sm text-slate-600">{user.email}</span>}
-              <button
-                type="button"
-                onClick={handleSignOut}
-                className="rounded-md border border-slate-300 px-3 py-1.5 text-sm text-slate-700 transition-colors hover:bg-slate-100"
-              >
-                Sign out
-              </button>
-            </div>
-          )}
         </div>
       </header>
 
@@ -73,12 +45,6 @@ export default function Dashboard({ user, onSignedOut }: DashboardProps) {
           <p className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
             {toErrorMessage(health.error)} Investigations are unavailable until it is
             reachable.
-          </p>
-        )}
-
-        {!insforgeConfigured && (
-          <p className="rounded-md border border-slate-200 bg-white px-4 py-2 text-sm text-slate-500">
-            InsForge not configured — running without login and history
           </p>
         )}
 
@@ -130,7 +96,7 @@ export default function Dashboard({ user, onSignedOut }: DashboardProps) {
           <FeedbackPrompt key={result.investigation_id} investigationId={result.investigation_id} />
         )}
 
-        <HistoryList userId={user?.id ?? null} refreshKey={historyRefreshKey} />
+        <HistoryList />
       </div>
     </main>
   );

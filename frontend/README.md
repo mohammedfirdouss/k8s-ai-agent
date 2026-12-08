@@ -4,8 +4,8 @@ Next.js frontend for the AI Kubernetes Troubleshooting Agent. Built with
 Next.js 15 (App Router), TypeScript, Tailwind CSS v4, Axios, and React Query.
 
 Features: one-click cluster investigation with live progress steps, an AI
-diagnosis card (root cause, fix, kubectl commands, confidence), and optional
-login + investigation history backed by InsForge.
+diagnosis card (root cause, fix, kubectl commands, confidence), and
+investigation history with 👍/👎 feedback.
 
 ## Local development
 
@@ -18,33 +18,14 @@ npm run dev
 Open http://localhost:3000. The backend must be running (default
 http://localhost:8000) for investigations to work.
 
-## InsForge (optional)
-
-Auth and investigation history use [InsForge](https://insforge.dev). Set these
-env vars in `.env.local`:
-
-```
-NEXT_PUBLIC_INSFORGE_BASE_URL=   # your InsForge project URL
-NEXT_PUBLIC_INSFORGE_ANON_KEY=   # anon key (optional)
-```
-
-When `NEXT_PUBLIC_INSFORGE_BASE_URL` is empty, the app runs without login and
-history and shows a small notice instead.
-
-The `investigations` table, its owner-only RLS policies and the per-user
-realtime channel are defined in `migrations/` at the repo root. History rows are
-written by the backend (which needs `INSFORGE_URL` and `INSFORGE_API_KEY`); the
-frontend only reads the signed-in user's rows. Sign-up asks for the 6-digit code InsForge
-emails when email verification is on (`insforge.toml`). Users can rate each
-diagnosis 👍/👎; the database lets them update only those feedback columns,
-and only on their own rows. API calls to the backend carry
-the user's InsForge access token.
+History and feedback come from the backend's `/history` endpoints. There is no
+login; see [Access](../backend/README.md#access).
 
 ## Docker
 
 ```bash
 docker build -t ai-kubernetes-agent-frontend .
-docker run -p 3000:3000 ai-kubernetes-agent-frontend
+docker run -p 127.0.0.1:3000:3000 ai-kubernetes-agent-frontend
 ```
 
 ## Structure

@@ -2,25 +2,17 @@ import axios from "axios";
 import type {
   ClustersResponse,
   HealthResponse,
+  HistoryEntry,
+  InvestigationRow,
   InvestigationStatus,
+  Rating,
 } from "@/types";
-import { insforge } from "@/services/insforge";
 
 // Axios instance shared by all API calls.
 // Configure the backend URL via NEXT_PUBLIC_API_BASE_URL (see .env.example).
 export const api = axios.create({
   baseURL: process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:8000",
   timeout: 10_000,
-});
-
-// When InsForge is configured the backend requires the signed-in user's
-// access token. getValidAccessToken() refreshes it first if it is expiring.
-api.interceptors.request.use(async (config) => {
-  const token = await insforge?.getHttpClient().getValidAccessToken();
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
-  }
-  return config;
 });
 
 export async function getHealth(): Promise<HealthResponse> {
@@ -62,6 +54,23 @@ export async function getInvestigation(
   }
 }
 
+// The most recent saved investigations, newest first.
+export async function getHistory(): Promise<InvestigationRow[]> {
+  const response = await api.get<InvestigationRow[]>("/history");
+  return response.data;
+}
+
+// One saved investigation with its full diagnosis.
+export async function getHistoryEntry(id: string): Promise<HistoryEntry> {
+  const response = await api.get<HistoryEntry>(`/history/${id}`);
+  return response.data;
+}
+
+// Rates a saved diagnosis, replacing any earlier rating and note.
+export async function saveFeedback(id: string, rating: Rating, note: string | null): Promise<void> {
+  await api.put(`/history/${id}/feedback`, { rating, note });
+}
+
 // Turns an axios/unknown error into a short, user-readable message.
 export function toErrorMessage(error: unknown): string {
   if (axios.isAxiosError(error)) {
@@ -70,9 +79,6 @@ export function toErrorMessage(error: unknown): string {
     }
     if (!error.response) {
       return `Backend unreachable at ${api.defaults.baseURL}.`;
-    }
-    if (error.response.status === 401) {
-      return "Your session has expired. Sign out and sign in again.";
     }
     const detail =
       (error.response.data as { detail?: string } | undefined)?.detail;
