@@ -39,7 +39,7 @@ kubeconfig can read. So it should only be reachable from your own machine:
 | GET | `/investigations/{id}` | Live progress, plus `result` (diagnosis + evidence) once `running` is false |
 | GET | `/history` | The 10 most recent investigations, newest first |
 | GET | `/history/{id}` | One saved investigation with its full diagnosis and feedback |
-| PUT | `/history/{id}/feedback` | Body `{"rating": "helpful" or "not_helpful", "note": "<optional>"}`. Replaces earlier feedback |
+| PUT | `/history/{id}/feedback` | Body `{"rating": "helpful" or "not_helpful", "note": "<optional>"}`. Without `note`, a saved note is kept; `null` removes it |
 
 Investigations run on a small thread pool (4 at once, 2 per user). Finished
 results stay available from `GET /investigations/{id}` for 10 minutes; after

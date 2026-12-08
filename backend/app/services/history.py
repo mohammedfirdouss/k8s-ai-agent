@@ -94,7 +94,7 @@ def get_investigation(investigation_id: str, user: AuthUser) -> Optional[dict]:
     """One of the user's saved investigations with its diagnosis, or None."""
     with closing(_connect()) as db:
         row = db.execute(
-            "SELECT id, created_at, cluster_context, status, root_cause, confidence, diagnosis, feedback"
+            "SELECT id, created_at, cluster_context, status, root_cause, confidence, diagnosis, feedback, feedback_note"
             " FROM investigations WHERE id = ? AND user_id = ?",
             (investigation_id, user.id),
         ).fetchone()
@@ -102,11 +102,21 @@ def get_investigation(investigation_id: str, user: AuthUser) -> Optional[dict]:
 
 
 def save_feedback(investigation_id: str, user: AuthUser, rating: str, note: Optional[str]) -> bool:
-    """Rate one of the user's investigations. Returns False when they have no such investigation."""
+    """Save a rating and note on one of the user's investigations. False when they have no such investigation."""
     with closing(_connect()) as db, db:
         updated = db.execute(
             "UPDATE investigations SET feedback = ?, feedback_note = ?, feedback_at = ? WHERE id = ? AND user_id = ?",
             (rating, note, _now(), investigation_id, user.id),
+        )
+    return updated.rowcount == 1
+
+
+def save_rating(investigation_id: str, user: AuthUser, rating: str) -> bool:
+    """Like save_feedback, but keeps the note that is already there."""
+    with closing(_connect()) as db, db:
+        updated = db.execute(
+            "UPDATE investigations SET feedback = ?, feedback_at = ? WHERE id = ? AND user_id = ?",
+            (rating, _now(), investigation_id, user.id),
         )
     return updated.rowcount == 1
 

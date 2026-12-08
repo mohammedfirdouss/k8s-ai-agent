@@ -107,5 +107,9 @@ def save_feedback(
     user: AuthUser = Depends(get_current_user),
 ) -> None:
     """Rate one of the caller's saved diagnoses."""
-    if not history.save_feedback(str(investigation_id), user, request.rating, request.note):
+    if "note" in request.model_fields_set:
+        saved = history.save_feedback(str(investigation_id), user, request.rating, request.note)
+    else:
+        saved = history.save_rating(str(investigation_id), user, request.rating)
+    if not saved:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Investigation not found.")

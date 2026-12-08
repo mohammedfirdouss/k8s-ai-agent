@@ -1,26 +1,26 @@
 "use client";
 
 import { useState } from "react";
-import { useSaveFeedback } from "@/hooks/useHistory";
+import { useHistoryEntry, useSaveFeedback } from "@/hooks/useHistory";
 import type { Rating } from "@/types";
 
-type FeedbackPromptProps = {
-  investigationId: string;
-  // Rating already saved for this investigation, if any.
-  initial?: Rating | null;
-};
-
 // "Was this diagnosis helpful?" — saved with the investigation in the history.
-export default function FeedbackPrompt({ investigationId, initial = null }: FeedbackPromptProps) {
+export default function FeedbackPrompt({ investigationId }: { investigationId: string }) {
+  const { data: entry } = useHistoryEntry(investigationId);
   const saveFeedback = useSaveFeedback(investigationId);
-  const [rating, setRating] = useState<Rating | null>(initial);
-  const [note, setNote] = useState("");
-  const [noteSaved, setNoteSaved] = useState(false);
+  // What is being typed; null when the box shows the saved note.
+  const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  async function save(next: Rating, feedbackNote: string | null) {
+  if (!entry) return null;
+  const rating = entry.feedback;
+  const savedNote = entry.feedback_note ?? "";
+  const note = draft ?? savedNote;
+  const noteChanged = note.trim() !== savedNote;
+
+  async function save(next: Rating, nextNote?: string | null) {
     try {
-      await saveFeedback(next, feedbackNote);
+      await saveFeedback(next, nextNote);
     } catch {
       setError("Could not save your feedback.");
       return false;
@@ -29,22 +29,17 @@ export default function FeedbackPrompt({ investigationId, initial = null }: Feed
     return true;
   }
 
-  async function rate(next: Rating) {
-    if (await save(next, null)) {
-      setRating(next);
-      setNoteSaved(false);
-    }
-  }
-
   async function sendNote(event: React.FormEvent) {
     event.preventDefault();
-    if (rating && note.trim() && (await save(rating, note.trim()))) setNoteSaved(true);
+    if (!rating || !noteChanged) return;
+    // Keep what was typed while saving.
+    if (await save(rating, note.trim() || null)) setDraft((current) => (current === note ? null : current));
   }
 
   const button = (value: Rating, label: string) => (
     <button
       type="button"
-      onClick={() => rate(value)}
+      onClick={() => void save(value)}
       aria-pressed={rating === value}
       className={
         rating === value
@@ -65,17 +60,22 @@ export default function FeedbackPrompt({ investigationId, initial = null }: Feed
         {button("helpful", "👍 Yes")}
         {button("not_helpful", "👎 No")}
       </div>
-      {rating === "not_helpful" && !noteSaved && (
+      {rating === "not_helpful" && (
         <form onSubmit={sendNote} className="mt-3 flex gap-2">
           <input
             value={note}
-            onChange={(e) => setNote(e.target.value)}
+            onChange={(e) => setDraft(e.target.value === savedNote ? null : e.target.value)}
+            aria-label="What was wrong or missing?"
             maxLength={2000}
             placeholder="What was wrong or missing? (optional)"
-            className="flex-1 rounded-md border border-slate-300 px-3 py-1.5 text-sm focus:border-slate-900 focus:outline-none"
+            className="min-w-0 flex-1 rounded-md border border-slate-300 px-3 py-1.5 text-sm focus:border-slate-900 focus:outline-none"
           />
-          <button type="submit" className="rounded-md border border-slate-300 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-100">
-            Send
+          <button
+            type="submit"
+            disabled={!noteChanged}
+            className="rounded-md border border-slate-300 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-100 disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent"
+          >
+            {savedNote && !noteChanged ? "Saved" : "Save"}
           </button>
         </form>
       )}

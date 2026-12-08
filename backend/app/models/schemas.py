@@ -141,10 +141,14 @@ class HistoryEntry(HistoryItem):
 
     diagnosis: Diagnosis
     feedback: Optional[Rating] = None
+    feedback_note: Optional[str] = None
 
 
 class FeedbackRequest(BaseModel):
-    """Request body for PUT /history/{id}/feedback. Replaces earlier feedback."""
+    """Request body for PUT /history/{id}/feedback.
+
+    Leave `note` out to keep the saved note; send null to remove it.
+    """
 
     rating: Rating
     note: Optional[str] = Field(default=None, max_length=2000)

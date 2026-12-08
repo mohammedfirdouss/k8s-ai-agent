@@ -96,6 +96,13 @@ export default function Dashboard() {
           <FeedbackPrompt key={result.investigation_id} investigationId={result.investigation_id} />
         )}
 
+        {diagnosis && result?.status === "success" && !result.saved && (
+          <p role="status" className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+            This investigation could not be saved to your history. Copy anything you need before
+            leaving this page. The backend log says why.
+          </p>
+        )}
+
         <HistoryList />
       </div>
     </main>
