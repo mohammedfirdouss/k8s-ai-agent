@@ -225,7 +225,8 @@ def inspect_pods(kube: Kubectl) -> dict:
 
 def _significant_lines(log_text: str) -> list[str]:
     """Keep only lines that look like failures, capped for brevity."""
-    lines = [redact(line.strip()) for line in log_text.splitlines() if line.strip()]
+    # Redact before splitting: private keys span several lines.
+    lines = [line.strip() for line in redact(log_text).splitlines() if line.strip()]
     significant = [
         line for line in lines if any(marker in line.lower() for marker in LOG_ERROR_MARKERS)
     ]
