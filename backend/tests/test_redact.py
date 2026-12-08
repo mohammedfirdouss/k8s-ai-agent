@@ -10,7 +10,9 @@ from app.kubernetes.inspectors import collect_logs
 from app.kubernetes.kubectl import KubectlResult
 from app.kubernetes.redact import REDACTED, redact
 
-PEM = "-----BEGIN RSA PRIVATE KEY-----\nMIIabcdefghijklmnop\nQRSTUVWXYZabcdefgh\nc2hvcnQ=\n-----END RSA PRIVATE KEY-----"
+PEM = "\n".join(
+    ["-----BEGIN RSA PRIVATE KEY-----", "MIIabc" + "d" * 58, "QRSTUV" + "w" * 58, "c2hvcnQ=", "-----END RSA PRIVATE KEY-----"]
+)
 
 
 def test_redacts_url_credentials():
@@ -47,6 +49,10 @@ BARE_TEMPLATES = [
     "GET /login?token={}&user=bob",
     "Server=db;Password={};Database=orders",
     "redis://:{}@cache:6379",
+    "user=bob pass={}",
+    "x" * 300 + "_password_" + "x" * 300 + "={}",
+    "password:\n  {}\nmode: prod",
+    "INFO using token:\n  {}",
     "postgres://app:{}@db:5432/orders",
     "    - name: DB_PASSWORD\n      value: {}\n    - name: LOG_LEVEL",  # kubectl get -o yaml
     "password:\n----\n{}\n\nlog_level:\n----\ndebug",  # kubectl describe configmap
@@ -64,10 +70,16 @@ QUOTED_TEMPLATES = [
 
 # The Z..Z frame makes the value distinctive, so finding any part of it in the
 # output is a real leak rather than a coincidence with the template.
-bare_secrets = st.text(string.ascii_letters + string.digits + "!#$%*+-./?^_~", max_size=30).map(lambda s: f"Zq{s}qZ")
-quoted_secrets = st.text(string.ascii_letters + string.digits + " !#$%&*+,-./:;=?@^_~{}[]", max_size=30).map(
-    lambda s: f"Zq{s}qZ"
-)
+def _framed(alphabet: str):
+    return st.builds(
+        lambda first, middle: f"{first}Zq{middle}qZ",
+        st.sampled_from(["", *"{[(!$*-"]),
+        st.text(string.ascii_letters + string.digits + alphabet, max_size=30),
+    )
+
+
+bare_secrets = _framed("!#$%*+-./?^_~(){}[]")
+quoted_secrets = _framed(" !#$%&*+,-./:;=?@^_~(){}[]")
 
 
 def _assert_gone(text: str, secret: str) -> None:
@@ -80,6 +92,9 @@ def _assert_gone(text: str, secret: str) -> None:
 @pytest.mark.parametrize("template", BARE_TEMPLATES)
 @given(secret=bare_secrets)
 @example(secret="Zq/qZ")
+@example(secret="~}Zq")
+@example(secret="[{Zq")
+@example(secret="Zq" + "a" * 3000 + "qZ")
 def test_bare_secret_never_survives(template, secret):
     _assert_gone(template.format(secret), secret)
 
@@ -104,9 +119,87 @@ def test_redaction_is_idempotent(text):
     assert redact(once) == once
 
 
+# Values a YAML or describe entry may hold that a word-by-word redactor leaves half of.
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Zq correct horse qZ",
+        "no more Zq secrets",  # starts like an error message
+        "'it''s-Zq'",
+        "'error: Zq'",
+        '"say \\"Zq\\" twice"',
+        "|\n{i}  first\n{i}  Zq",
+        "|\n\n{i}  first\n\n{i}  Zq",
+        ">2-\n{i}  first\n{i}  Zq",
+        "'" + "long " * 20 + "\n{i}  Zq'",  # kubectl wraps long strings
+        "long " * 20 + "\n{i}  Zq",
+        '{{"user":"bob","pin":"Zq"}}',
+    ],
+)
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize(
+    "template",
+    ["data:\n  password: {}\n  mode: KEEP", "env:\n  - name: DB_PASSWORD\n    value: {}\n  - name: KEEP", "      DB_PASSWORD:  {}\n      MODE:  KEEP"],
+)
+def test_whole_yaml_value_is_removed(template, value, newline):
+    indent = " " * max(len(line) - len(line.lstrip(" -")) for line in template.split("\n") if "{}" in line)
+    out = redact(template.format(value.format(i=indent)).replace("\n", newline))
+    for part in ("Zq", "qZ", "horse", "first", "long", "twice", "bob"):
+        assert part not in out, out
+    assert "KEEP" in out and REDACTED in out
+    assert redact(out) == out
+
+
+def test_configmap_value_with_blank_lines_is_removed():
+    out = redact("password:\n----\nfirst\n\nZq: second\n\nmode:\n----\nKEEP\n\nBinaryData\n====\n")
+    assert out == f"password:\n----\n{REDACTED}\n\nmode:\n----\nKEEP\n\nBinaryData\n====\n"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "xoxb-Zq1234567890",
+        "sk-Zq345678901234567890",
+        "Authorization: Basic Zq345678",
+        "upstream said bearer Zq345678",
+        "passphrase=Zq",
+        "aws_access_key=Zq",
+        "PRIVATE-KEY: Zq",
+        "pwd=Zq",
+        "dbPass=Zq",
+        '{"passwords":["Zq","Zq"]}',
+        "password := Zq",
+        "x-eyJhbGciOi.eyJzdWIiOi.Zqsignature",
+        "postgres://app:a@/Zq@db/x",
+        "https://u:Zq@sha256:5000/x",
+        "https://u:passwordZq=x@host",
+    ],
+)
+def test_other_credential_formats(text):
+    out = redact(text)
+    assert "Zq" not in out and REDACTED in out, out
+    assert redact(out) == out
+
+
+@pytest.mark.parametrize("before, after", [("password => abc", "password => [REDACTED]"), ("token:=a", "token:=[REDACTED]")])
+def test_separators_survive_a_second_pass(before, after):
+    assert redact(before) == after
+    assert redact(after) == after
+
+
 @pytest.mark.parametrize(
     "start, repeated",
     [
+        ("", "eyJ-"),
+        ("", "eyJaaaaaa."),
+        ("", "password:\n"),
+        ("", "password:\n----\n"),
+        ("", "password: |\n "),
+        ("", "-----END PRIVATE KEY-----\n"),
+        ("", "-----BEGIN PRIVATE KEY-----\nabcd\n"),
+        ("password:", "\n"),
+        ("", "://a:b@/"),
+        ("", 'password="'),
         ("", "token"),
         ("", "a.b-"),
         ("", "\\"),
@@ -147,6 +240,11 @@ def test_keeps_diagnostic_prose():
         "token: expired",
         "invalid password: must be at least 8 characters",
         "failed to fetch token: connection refused",
+        "failed to fetch token: timed out waiting for the server",
+        "invalid token: EOF",
+        "failed to verify token: x509: certificate signed by unknown authority",
+        "token: invalid signature",
+        "cannot read token:\n    at Auth.verify (auth.js:10)",
         "Back-off pulling image nginx:does-not-exist",
         'MountVolume.SetUp failed for volume "creds" : secret "db-creds" not found',
         "couldn't find key password in Secret default/db-creds",
@@ -171,6 +269,12 @@ def test_keeps_kubernetes_secret_references():
         "  automountServiceAccountToken: false",
         "    TokenExpirationSeconds:  3607",
         "imagePullSecrets:\n- name: registry-creds",
+        "  imagePullSecret: registry-creds",
+        "  existingSecret: db-creds",
+        "  max_tokens: 4096",
+        '{"spec":{"automountServiceAccountToken":false}}',
+        '{"user":"bob","token":null}',
+        '{"password":"","user":"bob"}',
     ):
         assert redact(text) == text
 
@@ -190,6 +294,13 @@ class FakeKubectl:
         # `kubectl logs --tail` can start or stop in the middle of a key.
         PEM.split("\n", 1)[1] + "\nbye",
         "loading key\n" + PEM.rsplit("\n", 2)[0],
+        "loading key\n" + PEM.rsplit("\n", 1)[0],
+        "loading key\n" + PEM.rsplit("\n", 1)[0].replace("KEY-----\n", "KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\n"),
+        # Every line carries a timestamp; newlines are escaped (twice).
+        "\n".join("2026-12-08T10:00:00Z " + line for line in PEM.split("\n")[:-1]),
+        "\n".join("2026-12-08T10:00:00Z " + line for line in PEM.split("\n")[1:]),
+        "key=" + PEM.rsplit("\n", 1)[0].replace("\n", "\\n"),
+        "key=" + PEM.rsplit("\n", 1)[0].replace("\n", "\\\\n"),
     ],
 )
 def test_private_key_in_logs_is_removed_across_lines(log):
