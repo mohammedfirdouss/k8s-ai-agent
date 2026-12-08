@@ -165,6 +165,12 @@ def test_configmap_value_with_blank_lines_is_removed():
         "Authorization: Basic Zq345678",
         "upstream said bearer Zq345678",
         "Bearer pwdZq=abc",
+        "X-Auth-Token: Basic Zq345678abcd==",
+        "X-Auth-Token: Bearer Zq==",
+        "token: Bearer Zq345678abcd== host=db",
+        "Authorization: Basic\nDB_PASSWORD: correct Zq",
+        'basic DB_PASSWORD="two Zq"',
+        "basic DB_PASSWORD: Zq",
         "passphrase=Zq",
         "aws_access_key=Zq",
         "PRIVATE-KEY: Zq",
@@ -225,6 +231,15 @@ def test_hostile_logs_cannot_stall_redaction(start, repeated):
     started = time.perf_counter()
     redact(text)
     assert time.perf_counter() - started < 10
+
+
+@pytest.mark.parametrize("level", ["token:\n", "token:\n{i} x\n", "token: b\n{i} at x\n"])
+def test_deeply_nested_keys_cannot_stall_redaction(level):
+    """Each level must not scan all the levels and blank lines below it again."""
+    text = "".join(" " * k + level.format(i=" " * k) for k in range(800)) + "\n" * 400_000 + " " * 900 + "z"
+    started = time.perf_counter()
+    redact(text)
+    assert time.perf_counter() - started < 5
 
 
 def test_short_and_wordlike_passwords_are_redacted():
@@ -315,6 +330,10 @@ def test_secret_sounding_workload_names_lose_no_evidence(name):
         'Failed to pull image "registry.io/acme/token:does-not-exist"',
         'Failed to pull image "token-service:does-not-exist": not found',
         "Image: token-service:1.2.3",
+        'Get "http://token-service:8080/health": dial tcp 10.0.0.1:8080: connect: connection refused',
+        "GET http://secret-sync.prod.svc:8080/healthz returned 503",
+        "GET http://token:8080/health returned 503",
+        "dial token-service.prod:8080: refused",
     ],
 )
 def test_keeps_errors_and_images_with_secret_sounding_names(text):
