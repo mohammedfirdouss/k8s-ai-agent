@@ -113,9 +113,9 @@ grant cluster-wide read.
 
 ### Backend
 
-- **Cluster registry** (InsForge table `clusters`): `id`, `user_id`,
+- **Cluster registry** (a `clusters` table next to the history): `id`, `user_id`,
   `name`, `token_hash` (SHA-256; the token is shown once), `created_at`,
-  `last_seen`, `agent_version`. RLS: owners read their own rows; writes go
+  `last_seen`, `agent_version`. Owners read only their own rows; writes go
   through the backend only.
 - **User API**: `POST /clusters` (returns the token and the install
   command), `GET /clusters` (with online/offline status from `last_seen`),
@@ -182,8 +182,12 @@ matches the backend's.
 
 ## Open questions
 
+0. **How do users sign in?** The app has had no login since it moved off
+   InsForge (December 2026) and only answers requests from its own machine.
+   A hosted backend needs a login first, for example Cloudflare Access in
+   front of it. `get_current_user` (`app/core/auth.py`) is where it plugs in.
 1. **Where is the backend hosted?** Agents need a public HTTPS URL to
-   reach. Options: InsForge compute, Fly/Render, or a VM. This doesn't
+   reach. Options: Fly/Render or a VM. This doesn't
    block phases 1–2, which run locally against kind.
 2. **ConfigMap read: off by default?** Recommended: off, with an opt-in
    flag in the manifest.

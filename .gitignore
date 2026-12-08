@@ -1,5 +1,5 @@
 
-# InsForge & AI agent skills
+# AI agent skills, and the old InsForge project keys
 .insforge
 .agent
 .agents
@@ -17,6 +17,11 @@
 # Environment files with secrets
 backend/.env
 .env
+
+# Investigation history and database backups
+backend/data/
+*.db
+*.sql
 
 # Python
 backend/.venv

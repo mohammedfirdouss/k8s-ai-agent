@@ -1,27 +1,48 @@
-"""Investigation history persistence (InsForge).
+"""Investigation history, kept in a SQLite file on the backend's machine.
 
-The backend, not the browser, writes history rows: it uses the server-only
-InsForge admin key and stamps each row with the verified user's id, so
-users cannot forge entries. Users can only read their own rows (RLS).
-
-Saving is best-effort: a history failure is logged but never fails the
-investigation itself.
+Every query is scoped to a user id, so one user can never read or rate
+another's investigations. The file uses SQLite's default journal, not WAL, so
+a backup is a copy of that one file while no investigation is being saved.
 """
 
+import json
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
-import httpx
 from loguru import logger
 
-from app.core.auth import AuthUser, auth_enabled
+from app.core.auth import AuthUser
 from app.core.config import settings
 
-SAVE_TIMEOUT_SECONDS = 10
+DEFAULT_PATH = Path(__file__).resolve().parents[2] / "data" / "history.db"
+BUSY_TIMEOUT_SECONDS = 10
+LIST_LIMIT = 10
+MAX_NOTE_LENGTH = 2000
+
+_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS investigations (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  cluster_context TEXT,
+  status TEXT NOT NULL,
+  root_cause TEXT,
+  confidence REAL,
+  diagnosis TEXT NOT NULL,
+  feedback TEXT CHECK (feedback IN ('helpful', 'not_helpful')),
+  feedback_note TEXT CHECK (length(feedback_note) <= {MAX_NOTE_LENGTH}),
+  feedback_at TEXT
+);
+CREATE INDEX IF NOT EXISTS investigations_user_created_idx
+  ON investigations (user_id, created_at DESC);
+"""
 
 
-def history_enabled() -> bool:
-    """True when investigations can be persisted to InsForge."""
-    return auth_enabled() and bool(settings.INSFORGE_API_KEY)
+def database_path() -> Path:
+    return Path(settings.HISTORY_DB_PATH).expanduser() if settings.HISTORY_DB_PATH else DEFAULT_PATH
 
 
 def save_investigation(
@@ -31,37 +52,85 @@ def save_investigation(
     status: str,
     diagnosis: dict,
 ) -> bool:
-    """Insert one history row. Returns True when it was saved."""
-    if not history_enabled():
-        return False
+    """Insert one history row. Returns True when it was saved.
 
-    row = {
-        "id": investigation_id,
-        "user_id": user.id,
-        "cluster_context": context,
-        "status": status,
-        "root_cause": diagnosis.get("root_cause"),
-        "confidence": diagnosis.get("confidence"),
-        "diagnosis": diagnosis,
-    }
-    url = settings.INSFORGE_URL.rstrip("/") + "/api/database/records/investigations"
+    Best-effort: a failure is logged but never fails the investigation.
+    """
     try:
-        response = httpx.post(
-            url,
-            json=[row],
-            headers={"Authorization": f"Bearer {settings.INSFORGE_API_KEY}"},
-            timeout=SAVE_TIMEOUT_SECONDS,
-        )
-    except httpx.HTTPError as exc:
+        with closing(_connect()) as db, db:
+            db.execute(
+                "INSERT INTO investigations"
+                " (id, user_id, created_at, cluster_context, status, root_cause, confidence, diagnosis)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    investigation_id,
+                    user.id,
+                    _now(),
+                    context,
+                    status,
+                    diagnosis.get("root_cause"),
+                    diagnosis.get("confidence"),
+                    json.dumps(diagnosis),
+                ),
+            )
+    except sqlite3.Error as exc:
         logger.warning("Could not save investigation {} to history: {}", investigation_id, exc)
         return False
-
-    if response.status_code >= 300:
-        logger.warning(
-            "Saving investigation {} to history failed: HTTP {} {}",
-            investigation_id,
-            response.status_code,
-            response.text[:200],
-        )
-        return False
     return True
+
+
+def list_investigations(user: AuthUser) -> "list[dict]":
+    """The user's most recent investigations, newest first, without their diagnoses."""
+    with closing(_connect()) as db:
+        rows = db.execute(
+            "SELECT id, created_at, cluster_context, status, root_cause, confidence FROM investigations"
+            " WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+            (user.id, LIST_LIMIT),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_investigation(investigation_id: str, user: AuthUser) -> Optional[dict]:
+    """One of the user's saved investigations with its diagnosis, or None."""
+    with closing(_connect()) as db:
+        row = db.execute(
+            "SELECT id, created_at, cluster_context, status, root_cause, confidence, diagnosis, feedback"
+            " FROM investigations WHERE id = ? AND user_id = ?",
+            (investigation_id, user.id),
+        ).fetchone()
+    return {**dict(row), "diagnosis": json.loads(row["diagnosis"])} if row else None
+
+
+def save_feedback(investigation_id: str, user: AuthUser, rating: str, note: Optional[str]) -> bool:
+    """Rate one of the user's investigations. Returns False when they have no such investigation."""
+    with closing(_connect()) as db, db:
+        updated = db.execute(
+            "UPDATE investigations SET feedback = ?, feedback_note = ?, feedback_at = ? WHERE id = ? AND user_id = ?",
+            (rating, note, _now(), investigation_id, user.id),
+        )
+    return updated.rowcount == 1
+
+
+def _connect() -> sqlite3.Connection:
+    """Open the database, creating it on first use. Raises sqlite3.Error when it can't."""
+    path = database_path()
+    try:
+        # Diagnoses quote logs and events: keep them private to this account.
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not path.exists():
+            path.touch(mode=0o600)
+    except OSError as exc:
+        raise sqlite3.OperationalError(f"cannot create {path}: {exc}") from exc
+    db = sqlite3.connect(path, timeout=BUSY_TIMEOUT_SECONDS)
+    try:
+        db.row_factory = sqlite3.Row
+        db.executescript(_SCHEMA)
+    except sqlite3.Error:
+        db.close()
+        raise
+    return db
+
+
+def _now() -> str:
+    # Fixed width, so that sorting the text sorts by time.
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")

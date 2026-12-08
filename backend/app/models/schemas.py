@@ -1,9 +1,9 @@
 """Pydantic schemas used by the API."""
 
-from typing import Optional
+from typing import Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class HealthResponse(BaseModel):
@@ -52,7 +52,7 @@ class Diagnosis(BaseModel):
     `incidents` lists each independent problem, most severe first.
     `root_cause` and `confidence` are a one-line headline (used for
     history). `error` is set, and the rest empty, when AI analysis could
-    not run — for example when no OpenRouter API key is configured.
+    not run — for example when no LLM API key is configured.
     """
 
     summary: Optional[str] = None
@@ -119,3 +119,32 @@ class InvestigationStatus(BaseModel):
     elapsed_seconds: Optional[float] = None
     # Set once the investigation has finished.
     result: Optional[InvestigateResponse] = None
+
+
+class HistoryItem(BaseModel):
+    """One row of GET /history."""
+
+    id: UUID
+    created_at: str
+    cluster_context: Optional[str] = None
+    # completed | failed
+    status: str
+    root_cause: Optional[str] = None
+    confidence: Optional[float] = None
+
+
+Rating = Literal["helpful", "not_helpful"]
+
+
+class HistoryEntry(HistoryItem):
+    """Response body for GET /history/{id}."""
+
+    diagnosis: Diagnosis
+    feedback: Optional[Rating] = None
+
+
+class FeedbackRequest(BaseModel):
+    """Request body for PUT /history/{id}/feedback. Replaces earlier feedback."""
+
+    rating: Rating
+    note: Optional[str] = Field(default=None, max_length=2000)
