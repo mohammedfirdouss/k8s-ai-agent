@@ -1,3 +1,4 @@
+import json
 import string
 import time
 
@@ -9,6 +10,7 @@ from app.ai.tools import run_tool
 from app.kubernetes.inspectors import collect_logs
 from app.kubernetes.kubectl import KubectlResult
 from app.kubernetes.redact import REDACTED, redact
+from evals.recording import FIXTURE_DIR
 
 PEM = "\n".join(
     ["-----BEGIN RSA PRIVATE KEY-----", "MIIabc" + "d" * 58, "QRSTUV" + "w" * 58, "c2hvcnQ=", "-----END RSA PRIVATE KEY-----"]
@@ -162,6 +164,7 @@ def test_configmap_value_with_blank_lines_is_removed():
         "sk-Zq345678901234567890",
         "Authorization: Basic Zq345678",
         "upstream said bearer Zq345678",
+        "Bearer pwdZq=abc",
         "passphrase=Zq",
         "aws_access_key=Zq",
         "PRIVATE-KEY: Zq",
@@ -191,6 +194,9 @@ def test_separators_survive_a_second_pass(before, after):
     "start, repeated",
     [
         ("", "eyJ-"),
+        ("", "token-"),
+        ("token: a", " "),
+        ("token:\n", " a\n"),
         ("", "eyJaaaaaa."),
         ("", "password:\n"),
         ("", "password:\n----\n"),
@@ -215,7 +221,7 @@ def test_separators_survive_a_second_pass(before, after):
 )
 def test_hostile_logs_cannot_stall_redaction(start, repeated):
     """About a second at worst when linear; minutes when a pattern goes quadratic."""
-    text = start + repeated * (200_000 // len(repeated))
+    text = start + repeated * (200_000 // len(repeated)) + "X:X"
     started = time.perf_counter()
     redact(text)
     assert time.perf_counter() - started < 10
@@ -277,6 +283,68 @@ def test_keeps_kubernetes_secret_references():
         '{"password":"","user":"bob"}',
     ):
         assert redact(text) == text
+
+
+@pytest.mark.parametrize("name", ["token-service", "password-reset", "secret-sync"])
+def test_secret_sounding_workload_names_lose_no_evidence(name):
+    """Renaming a workload must not change what is redacted in real kubectl output."""
+    workloads = ["payment-service", "orders-service", "analytics-worker", "busybox", "nginx"]
+    checked = 0
+    for path in FIXTURE_DIR.glob("*.json"):
+        for output in json.loads(path.read_text()).values():
+            if not isinstance(output, dict):
+                continue
+            for workload in workloads:
+                if workload in output["stdout"]:
+                    renamed = output["stdout"].replace(workload, name)
+                    assert redact(renamed) == redact(output["stdout"]).replace(workload, name)
+                    checked += 1
+    assert checked > 100
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "JsonWebTokenError: secret or public key must be provided",
+        "com.app.SecretNotFoundException: Secret db-creds not found in namespace prod",
+        "MissingSecretError: DB_HOST env var is not set",
+        "InvalidClientTokenId: Security token included in the request is invalid",
+        "InvalidToken:\n    at f (a.js:1)\n    at g (b.js:2)",
+        "Error in app: MissingSecretError: DB_HOST env var is not set",
+        "error fetching token: status code 500",
+        'Failed to pull image "registry.io/acme/token:does-not-exist"',
+        'Failed to pull image "token-service:does-not-exist": not found',
+        "Image: token-service:1.2.3",
+    ],
+)
+def test_keeps_errors_and_images_with_secret_sounding_names(text):
+    assert redact(text) == text
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        # Neighbours of a secret in logs, YAML and describe output.
+        ("token: abcdef host=db:5432 error=timeout", "token: [REDACTED] host=db:5432 error=timeout"),
+        ("token: abc\n    at f (a.js:1)", "token: [REDACTED]\n    at f (a.js:1)"),
+        ("  token: abc\n    at f (a.js:1)", "  token: [REDACTED]\n    at f (a.js:1)"),
+        ('  "password": "abc",\n  "host": "db"', '  "password": "[REDACTED]",\n  "host": "db"'),
+        ("tokens:\n- abc\n- def\nmode: prod", "tokens: [REDACTED]\nmode: prod"),
+        ("expected -----BEGIN PRIVATE KEY----- first\nexiting", "expected [REDACTED] first\nexiting"),
+        ("passwd:abc next", "passwd:[REDACTED] next"),
+        # kubectl describe configmap, with and without blank lines between keys.
+        ("password:\n----\na\n\n\nb\n\nEvents:  <none>\n", "password:\n----\n[REDACTED]\n\nEvents:  <none>\n"),
+        ("password:\n----\nabc\nmode:\n----\nprod\nEvents:  <none>", "password:\n----\n[REDACTED]\nmode:\n----\nprod\nEvents:  <none>"),
+        ("password:\n----\na\n\n\nBinaryData\n====\n", "password:\n----\n[REDACTED]\n\n\nBinaryData\n====\n"),
+        # A port is not a password, but a password may start like one.
+        ("postgres://app:42;a@db/x", "postgres://app:[REDACTED]@db/x"),
+        ("postgres://app:2024)a@db/x", "postgres://app:[REDACTED]@db/x"),
+        ('{"url":"http://api:80","by":"bob@example.com"}', '{"url":"http://api:80","by":"bob@example.com"}'),
+    ],
+)
+def test_redacts_exactly_the_secret(before, after):
+    assert redact(before) == after
+    assert redact(after) == after
 
 
 class FakeKubectl:

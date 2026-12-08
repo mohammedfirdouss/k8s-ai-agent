@@ -12,9 +12,9 @@ several lines. `redact` runs these steps in order:
 1. Private keys, also ones cut off at either end.
 2. YAML and `kubectl describe` entries ("key: value" alone on a line), where
    the value is the rest of the line plus its continuation lines.
-3. Passwords in URLs.
+3. Passwords in URLs and Authorization headers.
 4. "key=value", "key: value" and JSON fields anywhere in a line.
-5. Tokens recognisable without a key name (bearer tokens, JWTs, AWS keys...).
+5. Tokens recognisable without a key name (JWTs, AWS keys...).
 
 Logs are untrusted input, so each step does a bounded amount of work per
 character: no text may make redaction take quadratic time.
@@ -35,14 +35,19 @@ _SECRET_NAME = re.compile(
 # Names that point at a Secret or configure a token. Which Secret a pod uses
 # is often the diagnosis. Compared without separators, in lower case.
 _REFERENCE_NAME = re.compile(
-    r"(?:secretname|secretref|secretkeyref|existingsecret|imagepullsecrets?|tokenexpirationseconds)$|^max[a-z]*tokens$"
+    r"(?:secretname|secretref|secretkeyref|secretproviderclass|existingsecret|imagepullsecrets?|tokenexpirationseconds)$|^max[a-z]*tokens$"
+)
+# Error codes and exception classes: "InvalidToken: ...", "app.MissingSecretError: ...".
+_ERROR_NAME = re.compile(
+    r"(?:^|\.)(?:Invalid|Missing|Expired|Unknown|Unrecognized)[A-Z][A-Za-z0-9]*$"
+    r"|[a-z](?:Error|Exception|Failure|Failed|Invalid|Expired|Missing|Mismatch|NotFound)$"
 )
 # First words that mean "key: value" is an error message, not a credential.
 _PROSE = frozenset(
-    "a an and are at authentication authorization bad can cannot cluster connection context could crypto denied dial "
+    "a an and are at authentication authorization bad can cannot cluster connection context could crypto decode denied dial "
     "does empty eof error exceeded expected expired failed false for forbidden got has have http https illegal in "
     "incorrect insufficient invalid is it jwt lookup malformed missing mismatch must no none not null object oidc "
-    "open parse parsing permission rejected request required revoked rpc should signature the timed timeout tls "
+    "open parse parsing permission rejected request required revoked rpc server should signature status the timed timeout tls "
     "true unable unauthorized undefined unexpected unknown unset unsupported was wrong x509"
     .split()
 )
@@ -51,7 +56,11 @@ _NO_VALUE = re.compile(r"(?:null|true|false|~|\{\}|\[\]|\"\"|''|<nil>|<none>|<un
 
 
 def _is_secret(name: str) -> bool:
-    return bool(_SECRET_NAME.search(name)) and not _REFERENCE_NAME.search(re.sub(r"[_.-]", "", name).lower())
+    return (
+        bool(_SECRET_NAME.search(name))
+        and not _REFERENCE_NAME.search(re.sub(r"[_.-]", "", name).lower())
+        and not _ERROR_NAME.search(name)
+    )
 
 
 def _is_prose(word: str) -> bool:
@@ -116,6 +125,11 @@ _ENTRY = re.compile(
 )
 _QUOTED_ENTRY = re.compile(r"(?:\"(?:\\.|[^\"\\])*\"|'(?:[^']|'')*')(?P<comma>,?)[ \t]*$", re.S)
 _BLOCK_HEADER = re.compile(r"[|>][0-9+-]*$")
+# "Container ID:  ..." or "image: ...": a line that starts a field of its own.
+_LABEL = re.compile(r"[^:\n]+:(?:[ \t]|$)")
+_CONFIGMAP_KEY = re.compile(r"[A-Za-z0-9_.-]+:$")
+# The next field on a log line.
+_NEXT_FIELD = re.compile(r"(?<![ \t])[ \t]+[A-Za-z0-9_.-]+=")
 # kubectl wraps strings longer than about 80 columns.
 _WRAP_WIDTH = 75
 
@@ -152,7 +166,7 @@ def _redact_entries(text: str) -> str:
                 i = _configmap_value_end(lines, i + 1)
             elif _starts_scalar(lines, i, column):
                 out.append(head + REDACTED)
-                i = _continuation_end(lines, i, column)
+                i = _continuation_end(lines, i, column)[0]
             else:
                 out.append(line)  # a nested object, or nothing
             continue
@@ -161,11 +175,17 @@ def _redact_entries(text: str) -> str:
             out.append(line)
             continue
         quoted = _QUOTED_ENTRY.match(value)
-        out.append(f"{head}{value[0]}{REDACTED}{value[0]}{quoted['comma']}" if quoted else head + REDACTED)
-        cut_off = not quoted and (value[0] in "\"'" or _BLOCK_HEADER.match(value) or len(line) > _WRAP_WIDTH)
-        # Unindented, this may be a log line followed by a stack trace.
-        if cut_off or (column > 0 and not quoted):
-            i = _continuation_end(lines, i, column)
+        if quoted:
+            out.append(f"{head}{value[0]}{REDACTED}{value[0]}{quoted['comma']}")
+            continue
+        multiline = value[0] in "\"'" or bool(_BLOCK_HEADER.match(value))
+        next_field = None if multiline or _is_config(entry) else _NEXT_FIELD.search(value)
+        out.append(head + REDACTED + (value[next_field.start() :] if next_field else ""))
+        end, is_trace = _continuation_end(lines, i, column)
+        # Plain text also continues when indented or wrapped, but a log line
+        # may be followed by a stack trace.
+        if multiline or (not is_trace and (column > 0 or len(line) > _WRAP_WIDTH)):
+            i = end
     return "\n".join(out)
 
 
@@ -180,51 +200,63 @@ def _keeps_value(entry: "re.Match[str]", value: str, is_env_value: bool) -> bool
     if not _is_prose(words[0]):
         return False
     # A sentence is an error message in a log, but a passphrase in YAML or an env dump.
-    return len(words) == 1 or (not entry["lead"] and not entry["name"].isupper())
+    return len(words) == 1 or not _is_config(entry)
+
+
+def _is_config(entry: "re.Match[str]") -> bool:
+    """True for an entry of YAML or an env dump, rather than the start of a log line."""
+    return bool(entry["lead"]) or entry["name"].isupper()
+
+
+def _is_structure(line: str) -> bool:
+    """True when `line` is part of a nested object, not a plain value."""
+    line = line.strip()
+    return line.rstrip(",") in ("{", "[", "}", "]") or bool(_LABEL.match(line) or _JSON_INSIDE.match(line))
 
 
 def _starts_scalar(lines: "list[str]", i: int, column: int) -> bool:
-    """True when the value of an entry is plain text on the following lines."""
-    if i >= len(lines) or not lines[i].strip():
+    """True when the value of an entry is plain text on the following line, or a list of plain texts."""
+    end, is_trace = _continuation_end(lines, i, column)
+    block = [line.strip() for line in lines[i:end]]
+    if not block or is_trace or _is_structure(block[0]):
         return False
-    line = lines[i]
-    is_item = line.lstrip().startswith("- ")
-    if _indent(line) < column or (_indent(line) == column and not is_item):
-        return False
-    if line.strip().rstrip(",") in ("{", "[", "}", "]") or _JSON_INSIDE.match(line.strip()):
-        return False
-    return _ENTRY.match(line) is None
+    return len(block) == 1 or all(line.startswith("- ") and not _is_structure(line) for line in block)
 
 
-def _continuation_end(lines: "list[str]", i: int, column: int) -> int:
-    """Index after the lines that belong to the entry at `column`."""
-    end = i
+def _continuation_end(lines: "list[str]", i: int, column: int) -> "tuple[int, bool]":
+    """Index after the lines that belong to the entry at `column`, and whether they are a stack trace."""
+    start = end = i
     while i < len(lines):
         line = lines[i]
         if line.strip():
-            is_item = _indent(line) == column and line.lstrip().startswith("- ") and _ENTRY.match(line) is None
+            is_item = _indent(line) == column and line.lstrip().startswith("- ") and not _is_structure(line)
             if _indent(line) <= column and not is_item:
                 break
             end = i + 1
         i += 1
-    return end
+    return end, end > start and lines[start].lstrip().startswith(("at ", 'File "'))
 
 
 def _configmap_value_end(lines: "list[str]", i: int) -> int:
-    """Index of the blank line before the next key or section (values may contain blank lines)."""
+    """Index after a value in `kubectl describe configmap`; values may contain blank lines."""
+    start = i
     while i < len(lines):
-        if not lines[i].strip():
-            following = lines[i + 1 : i + 3]
-            if following[:1] in ([], [""], ["BinaryData"]) or following[0].startswith("Events:") or following[1:] == ["----"]:
-                return i
+        if lines[i] == "BinaryData" or lines[i].startswith("Events:"):
+            break
+        if lines[i + 1 : i + 2] == ["----"] and _CONFIGMAP_KEY.match(lines[i]):
+            break
         i += 1
+    while i > start and not lines[i - 1].strip():
+        i -= 1
     return i
 
 
-# --- 3. Passwords in URLs ---
+# --- 3. Passwords in URLs and Authorization headers ---
 
 _URL = re.compile(r"://\S+")
-_PORT = re.compile(r"\d{1,5}(?:[/\"',;)\]}]|$)")
+# Authorization headers / bearer tokens.
+_BEARER = re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}")
+_PORT = re.compile(r"\d{1,5}(?:/|\\{0,8}[\"'](?:[\s,;}\])]|$)|$)")
 _IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{8}")
 
 
@@ -265,6 +297,9 @@ _NEXT_LINE = re.compile(r"\n[ \t]+(?P<line>\S[^\n]*)")
 _OPEN_QUOTE = re.compile(_QUOTE)
 _PLAIN_QUOTED = re.compile(r"\"(?:\\.|[^\"\\\n])*\"|'(?:[^'\n]|'')*'")
 _JSON_INSIDE = re.compile(rf"\{{\s*(?:{_QUOTE}[A-Za-z0-9_./-]+{_QUOTE}\s*:|$)|\[\s*(?:\{{\s*(?:{_QUOTE}|\}}|$)|$)", re.M)
+# A secret-looking word inside a longer name: token-service, password-reset.
+_WORKLOAD_NAME = re.compile(r"(?:password|secret|token)s?-(?!(?:id|value|hash|data|key)\b)[a-z][a-z0-9-]*$")
+_IMAGE_TAG = re.compile(r":[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(?=[\s\"'\\,;)\]}:]|@sha256:|$)")
 _JSON_LIST = re.compile(rf"\[\s*{_QUOTE}[^\]\n]*\]?")
 _JSON_BARE = re.compile(r"[^\s,}\]]+")
 # An unquoted value. A separator ends it only when another field or a space
@@ -295,9 +330,11 @@ def _redact_fields(text: str) -> str:
         elif not (_is_secret(name) or (name.lower() == "pass" and separator == "=")):
             continue
 
+        if separator == ":" and _is_image(text, field):
+            continue
         next_line = _NEXT_LINE.match(text, start)
         if next_line:
-            if _ENTRY.match(next_line["line"]):
+            if _is_structure(next_line["line"]):
                 continue  # a nested object
             start = next_line.start("line")
 
@@ -306,6 +343,14 @@ def _redact_fields(text: str) -> str:
             replacement, end = replaced
             out += [text[done:start], replacement]
             done = position = end
+
+
+def _is_image(text: str, field: "re.Match[str]") -> bool:
+    """True for an image such as registry/token:1.2 or token-service:latest."""
+    in_path = text[field.start() - 1 : field.start()] == "/"
+    # No Kubernetes name is longer than 253 characters.
+    is_workload = len(field["name"]) <= 253 and bool(_WORKLOAD_NAME.search(field["name"]))
+    return (in_path or is_workload) and bool(_IMAGE_TAG.match(text, field.end("name")))
 
 
 def _redact_value(text: str, start: int, in_json: bool, may_be_prose: bool) -> "Optional[tuple[str, int]]":
@@ -344,8 +389,6 @@ def _redact_value(text: str, start: int, in_json: bool, may_be_prose: bool) -> "
 _DOTTED = re.compile(r"(?<![A-Za-z0-9_.-])[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){2,}")
 
 _TOKEN_PATTERNS: "list[tuple[re.Pattern[str], str]]" = [
-    # Authorization headers / bearer tokens.
-    (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 " + REDACTED),
     # Well-known key formats.
     (re.compile(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b"), REDACTED),  # AWS access key id
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b"), REDACTED),  # GitHub tokens
@@ -373,6 +416,7 @@ def redact(text: str) -> str:
     text = _redact_private_keys(text)
     text = _redact_entries(text)
     text = _URL.sub(_redact_url, text)
+    text = _BEARER.sub(r"\1 " + REDACTED, text)
     text = _redact_fields(text)
     text = _DOTTED.sub(_redact_jwt, text)
     for pattern, replacement in _TOKEN_PATTERNS:
