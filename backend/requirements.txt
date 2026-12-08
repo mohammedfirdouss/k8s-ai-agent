@@ -5,4 +5,4 @@ pydantic-settings==2.16.3
 loguru==0.8.0
 httpx==0.29.0
 python-dotenv==1.2.4
-anthropic==1.17.0
+anthropic==2.15.0
